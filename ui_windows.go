@@ -1,0 +1,426 @@
+package main
+
+import (
+	"fmt"
+	"github.com/lxn/walk"
+	. "github.com/lxn/walk/declarative"
+	w "github.com/pion/webrtc/v4"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func row(c ...Widget) Composite {
+	return Composite{Layout: HBox{MarginsZero: true, Spacing: 9}, Children: c}
+}
+func button(t string, f func()) PushButton {
+	return PushButton{Text: t, OnClicked: f, MinSize: Size{Height: 32}}
+}
+func title(t string) Label {
+	return Label{Text: t, Font: Font{Family: "Segoe UI", PointSize: 14, Bold: true}, TextColor: walk.RGB(17, 77, 112)}
+}
+func keys(m map[string]bool) []string {
+	a := []string{}
+	for k := range m {
+		a = append(a, k)
+	}
+	sort.Strings(a)
+	return a
+}
+func number(e *walk.LineEdit) int { n, _ := strconv.Atoi(strings.TrimSpace(e.Text())); return n }
+func main() {
+	runtime.LockOSThread()
+	var win *walk.MainWindow
+	var tabs *walk.TabWidget
+	var state, info, network, step *walk.Label
+	var input, output, history *walk.TextEdit
+	var port, local, turn, user, pass *walk.LineEdit
+	var lan *walk.CheckBox
+	var proto *walk.ComboBox
+	var remote, mine, bindings *walk.ListBox
+	var yours, links []string
+	var rev *walk.PushButton
+	var upd *walk.PushButton
+	var updateStatus *walk.Label
+	var available release
+	var checking bool
+	var host, accept, copyBtn, reset, share, listen, adapter *walk.PushButton
+	var busy, connected bool
+	var prev, oldState, oldMsg string
+	var services []string
+	log := func(t string) {
+		if r := []rune(t); len(r) > 78 {
+			info.SetText(string(r[:74]) + "…")
+		} else {
+			info.SetText(t)
+		}
+		history.AppendText(time.Now().Format("15:04:05") + "    " + t + "\r\n")
+	}
+	alert := func(t string) { walk.MsgBox(win, "CraftLink", t, walk.MsgBoxIconWarning) }
+	copyText := func(t string) {
+		if t == "" {
+			return
+		}
+		if e := walk.Clipboard().SetText(t); e != nil {
+			alert(e.Error())
+		} else {
+			log("Скопировано в буфер обмена")
+		}
+	}
+	refresh := func() {
+		if busy {
+			return
+		}
+		status := "Нет соединения"
+		ip := "Адаптер выключен"
+		online := false
+		list := []string{}
+		var own, activeLinks []string
+		active := 0
+		if s != nil {
+			s.Lock()
+			online = !s.dead && s.dc.ReadyState() == w.DataChannelStateOpen
+			status = "Устанавливаем соединение"
+			if role == "host" {
+				status = "Ждём ответ друга"
+			}
+			if role == "join" {
+				status = "Отправьте ответ другу"
+			}
+			if online {
+				status = "На связи"
+			} else if s.dead {
+				status = "Связь прервана. Отключитесь и повторите обмен"
+			}
+			list = keys(s.remote)
+			own = keys(s.allowed)
+			for l, r := range s.links {
+				activeLinks = append(activeLinks, "127.0.0.1:"+strings.Split(l, "/")[1]+"      →      "+r)
+			}
+			sort.Strings(activeLinks)
+			active = len(s.streams)
+			if s.ip != "" {
+				ip = "Мой IP   " + s.ip + "     •     Друг ещё не включил адаптер"
+				if s.other {
+					other := "10.231.97.1"
+					if s.ip == other {
+						other = "10.231.97.2"
+					}
+					ip = "Мой IP   " + s.ip + "       IP друга   " + other
+				}
+			}
+			if s.other && s.ip == "" {
+				ip = "Друг включил адаптер. Включите свой для связи по IP."
+			}
+			adapter.SetEnabled(online && s.ip == "")
+			if s.msg != "" && s.msg != oldMsg {
+				log(s.msg)
+				oldMsg = s.msg
+			}
+			s.Unlock()
+		} else {
+			adapter.SetEnabled(false)
+		}
+		if status != oldState {
+			log(status)
+			oldState = status
+		}
+		if online && !connected {
+			tabs.SetCurrentIndex(1)
+		}
+		connected = online
+		state.SetText(fmt.Sprintf("%s    ·    Потоков %d", status, active))
+		network.SetText(ip)
+		host.SetEnabled(s == nil)
+		reset.SetEnabled(s != nil)
+		accept.SetEnabled(s == nil || role == "host")
+		input.SetEnabled(s == nil || role == "host")
+		copyBtn.SetEnabled(code != "")
+		share.SetEnabled(online)
+		listen.SetEnabled(online && len(list) > 0)
+		if role == "host" {
+			step.SetText("Отправьте свой код другу. Вставьте его ответ в верхнее поле.")
+			accept.SetText("Соединиться")
+		} else if role == "join" {
+			step.SetText("Скопируйте нижний код и отправьте его создателю приглашения.")
+			accept.SetText("Создать ответ")
+		} else {
+			step.SetText("Создайте приглашение или вставьте полученный код в верхнее поле.")
+			accept.SetText("Создать ответ")
+		}
+		if output.Text() != code {
+			output.SetText(code)
+		}
+		if strings.Join(yours, ",") != strings.Join(own, ",") {
+			yours = own
+			mine.SetModel(own)
+			if len(own) > 0 {
+				mine.SetCurrentIndex(0)
+			}
+		}
+		rev.SetEnabled(online && len(own) > 0)
+		if strings.Join(list, ",") != prev {
+			services = list
+			prev = strings.Join(list, ",")
+			remote.SetModel(list)
+			if len(list) > 0 {
+				remote.SetCurrentIndex(0)
+			}
+		}
+		if strings.Join(links, ",") != strings.Join(activeLinks, ",") {
+			links = activeLinks
+			bindings.SetModel(links)
+			if len(links) > 0 {
+				bindings.SetCurrentIndex(len(links) - 1)
+			}
+		}
+	}
+	run := func(q request) {
+		if busy {
+			return
+		}
+		q.Turn = strings.TrimSpace(turn.Text())
+		q.User = user.Text()
+		q.Pass = pass.Text()
+		q.Lan = lan.Checked()
+		busy = true
+		info.SetText("Выполняется…")
+		state.SetText("Подождите…")
+		for _, b := range []*walk.PushButton{host, accept, reset, share, listen, adapter, copyBtn} {
+			b.SetEnabled(false)
+		}
+		go func() {
+			var e error
+			if q.Op == "share" {
+				e = sharePorts(q)
+			} else {
+				e = action(q)
+			}
+			win.Synchronize(func() {
+				busy = false
+				if e == nil {
+					if q.Op == "reset" || q.Op == "join" || q.Op == "answer" || q.Op == "host" {
+						input.SetText("")
+						oldMsg = ""
+					}
+					log(map[string]string{"reset": "Сеанс завершён", "join": "Ответ готов", "host": "Код готов", "answer": "Ответ принят", "unshare": "Порт закрыт", "share": "Доступ открыт", "listen": "Подключено через " + addr(q.Local), "adapter": "Адаптер включён"}[q.Op])
+				} else {
+					log(e.Error())
+				}
+				refresh()
+				if e != nil {
+					alert(e.Error())
+				}
+			})
+		}()
+	}
+	page := func(name string, c ...Widget) TabPage {
+		return TabPage{Background: SolidColorBrush{Color: walk.RGB(241, 246, 251)}, Title: "   " + name + "   ", Layout: VBox{Margins: Margins{Left: 18, Top: 16, Right: 18, Bottom: 16}, Spacing: 10}, Children: c}
+	}
+	hostB := button("Создать приглашение", func() { run(request{Op: "host"}) })
+	hostB.AssignTo = &host
+	acceptB := button("Создать ответ", func() {
+		op := "join"
+		if role == "host" {
+			op = "answer"
+		}
+		run(request{Op: op, Code: strings.Join(strings.Fields(input.Text()), "")})
+	})
+	acceptB.AssignTo = &accept
+	copyB := button("Скопировать мой код", func() { copyText(output.Text()) })
+	copyB.AssignTo = &copyBtn
+	resetB := button("Отключиться", func() { run(request{Op: "reset"}) })
+	resetB.AssignTo = &reset
+	shareB := button("Открыть", func() {
+		p := "tcp"
+		if proto.CurrentIndex() == 1 {
+			p = "udp"
+		}
+		run(request{Op: "share", Code: port.Text(), Proto: p})
+	})
+	shareB.AssignTo = &share
+	listenB := button("Подключить", func() {
+		i := remote.CurrentIndex()
+		if i < 0 || i >= len(services) {
+			return
+		}
+		k := strings.Split(services[i], "/")
+		n, _ := strconv.Atoi(k[1])
+		run(request{Op: "listen", Proto: k[0], Port: n, Local: number(local)})
+	})
+	listenB.AssignTo = &listen
+	adapterB := button("Включить адаптер", func() {
+		if walk.MsgBox(win, "Виртуальная сеть", "Друг получит доступ к службам на вашем виртуальном IP, которые разрешены брандмауэром. Продолжить?", walk.MsgBoxYesNo|walk.MsgBoxIconWarning) == walk.DlgCmdYes {
+			run(request{Op: "adapter"})
+		}
+	})
+	adapterB.AssignTo = &adapter
+	revoke := button("Закрыть выбранный", func() {
+		i := mine.CurrentIndex()
+		if i < 0 || i >= len(yours) {
+			return
+		}
+		k := strings.Split(yours[i], "/")
+		n, _ := strconv.Atoi(k[1])
+		run(request{Op: "unshare", Proto: k[0], Port: n})
+	})
+	revoke.AssignTo = &rev
+	check := func() {
+		if checking {
+			return
+		}
+		checking = true
+		updateStatus.SetText("Проверяю GitHub…")
+		go func() {
+			r, err := latest()
+			win.Synchronize(func() {
+				checking = false
+				if err != nil {
+					updateStatus.SetText("GitHub недоступен. Повторите проверку позже.")
+					return
+				}
+				if !newer(r.Tag, version) {
+					updateStatus.SetText("Установлена актуальная версия")
+					return
+				}
+				if _, err = r.binary(); err != nil {
+					updateStatus.SetText("Релиз ещё собирается")
+					return
+				}
+				available = r
+				upd.SetText("Обновить до " + r.Tag)
+				upd.SetVisible(true)
+				updateStatus.SetText("Доступна версия " + r.Tag)
+			})
+		}()
+	}
+	upgrade := button("Обновить", func() {
+		if busy || checking {
+			return
+		}
+		if s != nil {
+			alert("Сначала отключитесь от друга.")
+			return
+		}
+		if walk.MsgBox(win, "CraftLink", "Скачать "+available.Tag+" с GitHub и перезапустить приложение?", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != walk.DlgCmdYes {
+			return
+		}
+		busy = true
+		checking = true
+		upd.SetEnabled(false)
+		log("Загружаю и проверяю обновление…")
+		go func() {
+			e := install(available)
+			win.Synchronize(func() {
+				if e == nil {
+					win.Close()
+					return
+				}
+				busy = false
+				checking = false
+				upd.SetEnabled(true)
+				log("Не удалось обновить приложение")
+				alert(e.Error())
+			})
+		}()
+	})
+	upgrade.AssignTo = &upd
+	upgrade.Visible = false
+	panel := func(color walk.Color, c ...Widget) Composite {
+		return Composite{Background: SolidColorBrush{Color: color}, Layout: VBox{Margins: Margins{Left: 16, Right: 16, Top: 12, Bottom: 12}, Spacing: 8}, Children: c}
+	}
+	accent := func(t string) Label {
+		return Label{Text: t, TextColor: walk.RGB(12, 101, 114), Font: Font{Family: "Segoe UI", PointSize: 11, Bold: true}}
+	}
+	cloud := walk.RGB(255, 255, 255)
+	mint := walk.RGB(218, 247, 241)
+	nav := GradientComposite{Color1: walk.RGB(17, 30, 62), Color2: walk.RGB(17, 96, 114), Layout: HBox{Margins: Margins{Left: 22, Right: 18, Top: 17, Bottom: 17}, Spacing: 14}, Children: []Widget{
+		Label{Text: "CraftLink", TextColor: cloud, Font: Font{Family: "Segoe UI", PointSize: 21, Bold: true}},
+		Label{Text: version, TextColor: walk.RGB(114, 240, 217)}, HSpacer{}, Label{AssignTo: &state, TextColor: cloud, Font: Font{Family: "Segoe UI", PointSize: 10, Bold: true}}, upgrade, resetB}}
+	ui := MainWindow{AssignTo: &win, Title: "CraftLink   /   " + version + "", Size: Size{Width: 940, Height: 730}, MinSize: Size{Width: 810, Height: 635}, Font: Font{Family: "Segoe UI", PointSize: 10}, Layout: VBox{Margins: Margins{Left: 20, Top: 16, Right: 20, Bottom: 16}, Spacing: 12}, Children: []Widget{
+		nav,
+		TabWidget{AssignTo: &tabs, Pages: []TabPage{
+			page("Подключение", panel(mint, row(title("Играйте и работайте вместе"), HSpacer{}), Label{AssignTo: &step}), panel(cloud, accent("01    /    Приглашение или ответ друга"),
+				row(hostB, HSpacer{}, button("Вставить код", func() {
+					if input.Enabled() {
+						if t, e := walk.Clipboard().Text(); e == nil {
+							input.SetText(t)
+						}
+					}
+				}), acceptB),
+				TextEdit{AssignTo: &input, MinSize: Size{Height: 65}, VScroll: true}), panel(cloud,
+				row(accent("02    /    Мой код для отправки"), HSpacer{}, copyB), TextEdit{AssignTo: &output, ReadOnly: true, VScroll: true, MinSize: Size{Height: 65}}),
+				Label{Text: "Коды содержат сетевые адреса. Передавайте их только другу в личной переписке."}),
+			page("Порты",
+				panel(mint, accent("Открыть доступ другу"), Label{Text: "Введите один или несколько портов через запятую. У друга будет доступ как у локального клиента."},
+					row(ComboBox{AssignTo: &proto, Model: []string{"TCP", "UDP"}, CurrentIndex: 0}, LineEdit{AssignTo: &port, Text: "5173", CueBanner: "5173, 3000, 25565"}, shareB, button("Minecraft Java", func() { port.SetText("25565"); proto.SetCurrentIndex(0) }))),
+				row(panel(cloud, accent("Мои порты"), ListBox{AssignTo: &mine, MinSize: Size{Width: 285, Height: 78}}, revoke),
+					panel(cloud, accent("Порты друга"), ListBox{AssignTo: &remote, MinSize: Size{Width: 285, Height: 78}, OnCurrentIndexChanged: func() {
+						if remote == nil || local == nil {
+							return
+						}
+						i := remote.CurrentIndex()
+						if i >= 0 && i < len(services) {
+							local.SetText(strings.Split(services[i], "/")[1])
+						}
+					}}, row(Label{Text: "Мой порт"}, LineEdit{AssignTo: &local, Text: "8080"}, listenB))),
+				panel(cloud, row(accent("Мои подключения"), HSpacer{}, button("Копировать адрес", func() {
+					i := bindings.CurrentIndex()
+					if i >= 0 && i < len(links) {
+						copyText(strings.Fields(links[i])[0])
+					}
+				})),
+					ListBox{AssignTo: &bindings, MinSize: Size{Height: 55}})),
+			page("Сеть", title("Виртуальная сеть IPv4"), Label{AssignTo: &network}, row(adapterB, HSpacer{}),
+				Label{Text: "Экспериментальный режим для игр с прямым подключением по IP."},
+				Label{Text: "1. Оба запустите CraftLink от администратора. DLL извлечётся автоматически."},
+				Label{Text: "2. Обменяйтесь кодами и включите адаптер на обоих ПК."},
+				Label{Text: "3. В игре введите IP друга и порт сервера. Автопоиск по сети не поддерживается."},
+				Label{Text: "Для одного сайта достаточно вкладки «Порты»."}, VSpacer{}),
+			page("Настройки", title("Поиск пути соединения"), CheckBox{AssignTo: &lan, Text: "Отключить Google STUN для игры в одной локальной сети"},
+				Label{Text: "По умолчанию STUN определяет внешний адрес."},
+				Label{Text: "Если прямое соединение не проходит, укажите свой TURN до обмена кодами."},
+				Label{Text: "Адрес TURN, например turn:server:3478"}, LineEdit{AssignTo: &turn}, Label{Text: "Имя пользователя"}, LineEdit{AssignTo: &user}, Label{Text: "Пароль"}, LineEdit{AssignTo: &pass, PasswordMode: true}, Label{Text: "Настройки действуют до выхода из программы."}, VSpacer{}),
+			page("Обновления", panel(mint, title("CraftLink   "+version), Label{AssignTo: &updateStatus}, row(button("Проверить обновления", check), HSpacer{})),
+				Label{Text: "Проверка GitHub при запуске и каждые 5 минут. Установка только по кнопке."},
+				Label{Text: "Исходный код и релизы    /    github.com/blackcago/CraftLink"},
+				accent("Лицензии"), TextEdit{ReadOnly: true, VScroll: true, Text: licenseText()}),
+			page("Журнал", title("События сеанса"), TextEdit{AssignTo: &history, VScroll: true, ReadOnly: true}, row(button("Очистить", func() { history.SetText("") }), HSpacer{})),
+		}},
+		Label{AssignTo: &info, TextColor: walk.RGB(14, 101, 93)},
+	}}
+	if err := ui.Create(); err != nil {
+		walk.MsgBox(nil, "CraftLink", err.Error(), walk.MsgBoxIconError)
+		return
+	}
+	for i := 1; i < 20; i++ {
+		if icon, e := walk.NewIconFromResourceId(i); e == nil {
+			win.SetIcon(icon)
+			break
+		}
+	}
+	refresh()
+	check()
+	go func() {
+		for range time.Tick(5 * time.Minute) {
+			win.Synchronize(check)
+		}
+	}()
+	go func() {
+		for range time.Tick(time.Second) {
+			win.Synchronize(refresh)
+		}
+	}()
+	win.Run()
+	if !busy && s != nil {
+		s.stop()
+	}
+}
+
+func licenseText() string {
+	a, _ := notices.ReadFile("Wintun-LICENSE.txt")
+	b, _ := notices.ReadFile("LICENSES.txt")
+	return string(a) + "\r\n" + strings.ReplaceAll(string(b), "\n", "\r\n")
+}

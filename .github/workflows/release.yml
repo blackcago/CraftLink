@@ -1,0 +1,29 @@
+name: CraftLink Windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+      - run: go test ./...
+      - run: GOOS=windows GOARCH=amd64 go vet ./...
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v4.0.$GITHUB_RUN_NUMBER"
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-H windowsgui -s -w -X main.version=$tag" -o CraftLink.exe .
+          gh release create "$tag" CraftLink.exe --target "$GITHUB_SHA" --title "CraftLink $tag" --notes "Windows x64 • $GITHUB_SHA" --latest

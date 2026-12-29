@@ -188,6 +188,14 @@ type route struct {
 func (r route) Close() error                { return nil }
 func (r route) Write(b []byte) (int, error) { return r.WriteToUDP(b, r.client) }
 func (s *peer) listen(proto string, p, local int) error {
+	return s.bindPort(proto, p, &local)
+}
+func (s *peer) bindPort(proto string, p int, chosen *int) error {
+	local := *chosen
+	auto := local == 0
+	if auto {
+		local = p
+	}
 	s.Lock()
 	defer s.Unlock()
 	k := key(proto, local)
@@ -196,9 +204,14 @@ func (s *peer) listen(proto string, p, local int) error {
 	}
 	if proto == "tcp" {
 		l, e := net.Listen("tcp4", addr(local))
+		if auto && e != nil {
+			l, e = net.Listen("tcp4", addr(0))
+		}
 		if e != nil {
 			return e
 		}
+		*chosen = l.Addr().(*net.TCPAddr).Port
+		k = key(proto, *chosen)
 		s.links[k] = key(proto, p)
 		s.listeners[k] = l
 		go func() {
@@ -226,9 +239,14 @@ func (s *peer) listen(proto string, p, local int) error {
 		}()
 	} else {
 		u, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: local})
+		if auto && e != nil {
+			u, e = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		}
 		if e != nil {
 			return e
 		}
+		*chosen = u.LocalAddr().(*net.UDPAddr).Port
+		k = key(proto, *chosen)
 		s.links[k] = key(proto, p)
 		s.sockets[k] = u
 		go func() {

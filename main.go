@@ -105,7 +105,7 @@ func action(q request) error {
 		if q.Proto == "tcp" {
 			c, e := net.DialTimeout("tcp4", addr(q.Port), time.Second)
 			if e != nil {
-				return fmt.Errorf("На 127.0.0.1:%d нет доступного TCP-сервера", q.Port)
+				return fmt.Errorf("Сначала запустите сервер на 127.0.0.1:%d. Для мира Minecraft откройте его для сети и укажите порт из чата.", q.Port)
 			}
 			c.Close()
 		}

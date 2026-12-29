@@ -41,6 +41,28 @@ func main() {
 	var proto *walk.ComboBox
 	var remote, mine, bindings *walk.ListBox
 	var yours, links []string
+	var target *walk.Label
+	var copyAddr *walk.PushButton
+	selected := func() string {
+		if bindings != nil {
+			i := bindings.CurrentIndex()
+			if i >= 0 && i < len(links) {
+				return strings.Fields(links[i])[0]
+			}
+		}
+		return ""
+	}
+	showTarget := func() {
+		if target == nil || copyAddr == nil {
+			return
+		}
+		t := selected()
+		copyAddr.SetEnabled(t != "")
+		if t == "" {
+			t = "Нет активных подключений"
+		}
+		target.SetText(t)
+	}
 	var rev *walk.PushButton
 	var upd *walk.PushButton
 	var updateStatus *walk.Label
@@ -97,7 +119,7 @@ func main() {
 			list = keys(s.remote)
 			own = keys(s.allowed)
 			for l, r := range s.links {
-				activeLinks = append(activeLinks, "127.0.0.1:"+strings.Split(l, "/")[1]+"      →      "+r)
+				activeLinks = append(activeLinks, linkText(l, r))
 			}
 			sort.Strings(activeLinks)
 			active = len(s.streams)
@@ -155,7 +177,7 @@ func main() {
 		}
 		if strings.Join(yours, ",") != strings.Join(own, ",") {
 			yours = own
-			mine.SetModel(own)
+			mine.SetModel(serviceRows(own))
 			if len(own) > 0 {
 				mine.SetCurrentIndex(0)
 			}
@@ -164,7 +186,7 @@ func main() {
 		if strings.Join(list, ",") != prev {
 			services = list
 			prev = strings.Join(list, ",")
-			remote.SetModel(list)
+			remote.SetModel(serviceRows(list))
 			if len(list) > 0 {
 				remote.SetCurrentIndex(0)
 			}
@@ -172,6 +194,7 @@ func main() {
 		if strings.Join(links, ",") != strings.Join(activeLinks, ",") {
 			links = activeLinks
 			bindings.SetModel(links)
+			showTarget()
 			if len(links) > 0 {
 				bindings.SetCurrentIndex(len(links) - 1)
 			}
@@ -193,7 +216,12 @@ func main() {
 		}
 		go func() {
 			var e error
-			if q.Op == "share" {
+			if q.Op == "listen" {
+				e = s.bindPort(q.Proto, q.Port, &q.Local)
+				if e != nil {
+					e = fmt.Errorf("Не удалось подключиться. Оставьте поле порта пустым для автоматического выбора. %w", e)
+				}
+			} else if q.Op == "share" {
 				e = sharePorts(q)
 			} else {
 				e = action(q)
@@ -210,6 +238,16 @@ func main() {
 					log(e.Error())
 				}
 				refresh()
+				if e == nil && q.Op == "listen" {
+					for i, text := range links {
+						if text == linkText(key(q.Proto, q.Local), key(q.Proto, q.Port)) {
+							bindings.SetCurrentIndex(i)
+							break
+						}
+					}
+					local.SetText("")
+				}
+				showTarget()
 				if e != nil {
 					alert(e.Error())
 				}
@@ -248,7 +286,12 @@ func main() {
 		}
 		k := strings.Split(services[i], "/")
 		n, _ := strconv.Atoi(k[1])
-		run(request{Op: "listen", Proto: k[0], Port: n, Local: number(local)})
+		chosen := number(local)
+		if strings.TrimSpace(local.Text()) != "" && !valid(k[0], chosen) {
+			alert("Введите порт от 1 до 65535 или оставьте поле пустым.")
+			return
+		}
+		run(request{Op: "listen", Proto: k[0], Port: n, Local: chosen})
 	})
 	listenB.AssignTo = &listen
 	adapterB := button("Включить адаптер", func() {
@@ -339,6 +382,9 @@ func main() {
 	nav := GradientComposite{Color1: walk.RGB(17, 30, 62), Color2: walk.RGB(17, 96, 114), Layout: HBox{Margins: Margins{Left: 22, Right: 18, Top: 17, Bottom: 17}, Spacing: 14}, Children: []Widget{
 		Label{Text: "CraftLink", TextColor: cloud, Font: Font{Family: "Segoe UI", PointSize: 21, Bold: true}},
 		Label{Text: version, TextColor: walk.RGB(114, 240, 217)}, HSpacer{}, Label{AssignTo: &state, TextColor: cloud, Font: Font{Family: "Segoe UI", PointSize: 10, Bold: true}}, upgrade, resetB}}
+	copyAddress := button("Копировать IP и порт", func() { copyText(selected()) })
+	copyAddress.AssignTo = &copyAddr
+	mono := Font{Family: "Consolas", PointSize: 12}
 	ui := MainWindow{AssignTo: &win, Title: "CraftLink   /   " + version + "", Size: Size{Width: 940, Height: 730}, MinSize: Size{Width: 810, Height: 635}, Font: Font{Family: "Segoe UI", PointSize: 10}, Layout: VBox{Margins: Margins{Left: 20, Top: 16, Right: 20, Bottom: 16}, Spacing: 12}, Children: []Widget{
 		nav,
 		TabWidget{AssignTo: &tabs, Pages: []TabPage{
@@ -354,25 +400,20 @@ func main() {
 				row(accent("02    /    Мой код для отправки"), HSpacer{}, copyB), TextEdit{AssignTo: &output, ReadOnly: true, VScroll: true, MinSize: Size{Height: 65}}),
 				Label{Text: "Коды содержат сетевые адреса. Передавайте их только другу в личной переписке."}),
 			page("Порты",
-				panel(mint, accent("Открыть доступ другу"), Label{Text: "Введите один или несколько портов через запятую. У друга будет доступ как у локального клиента."},
-					row(ComboBox{AssignTo: &proto, Model: []string{"TCP", "UDP"}, CurrentIndex: 0}, LineEdit{AssignTo: &port, Text: "5173", CueBanner: "5173, 3000, 25565"}, shareB, button("Minecraft Java", func() { port.SetText("25565"); proto.SetCurrentIndex(0) }))),
-				row(panel(cloud, accent("Мои порты"), ListBox{AssignTo: &mine, MinSize: Size{Width: 285, Height: 78}}, revoke),
-					panel(cloud, accent("Порты друга"), ListBox{AssignTo: &remote, MinSize: Size{Width: 285, Height: 78}, OnCurrentIndexChanged: func() {
-						if remote == nil || local == nil {
-							return
-						}
-						i := remote.CurrentIndex()
-						if i >= 0 && i < len(services) {
-							local.SetText(strings.Split(services[i], "/")[1])
-						}
-					}}, row(Label{Text: "Мой порт"}, LineEdit{AssignTo: &local, Text: "8080"}, listenB))),
-				panel(cloud, row(accent("Мои подключения"), HSpacer{}, button("Копировать адрес", func() {
-					i := bindings.CurrentIndex()
-					if i >= 0 && i < len(links) {
-						copyText(strings.Fields(links[i])[0])
-					}
-				})),
-					ListBox{AssignTo: &bindings, MinSize: Size{Height: 55}})),
+				panel(mint, accent("Адрес для игры или браузера на этом ПК"),
+					row(Label{AssignTo: &target, Font: Font{Family: "Consolas", PointSize: 19, Bold: true}, TextColor: walk.RGB(17, 45, 75)}, HSpacer{}, copyAddress),
+					ListBox{AssignTo: &bindings, Font: mono, MinSize: Size{Height: 60}, OnCurrentIndexChanged: showTarget}),
+				row(panel(cloud, row(accent("Мои сервисы"), HSpacer{}, button("Java 25565", func() { proto.SetCurrentIndex(0); port.SetText("25565") })), Label{Text: "Запустите сервер и введите его порт."},
+					row(ComboBox{AssignTo: &proto, Model: []string{"TCP", "UDP"}, CurrentIndex: 0}, LineEdit{AssignTo: &port, CueBanner: "3000, 5173, 25565"}, shareB),
+					ListBox{AssignTo: &mine, Font: mono, MinSize: Size{Width: 305, Height: 86}}, revoke),
+					panel(cloud, row(accent("Сервисы на ПК друга"), HSpacer{}, Label{MinSize: Size{Height: 32}, Text: ""}), Label{Text: "Выберите адрес из списка ниже."},
+						row(Label{Text: "Порт на моём ПК"}, LineEdit{AssignTo: &local, CueBanner: "Авто"}),
+						ListBox{AssignTo: &remote, Font: mono, MinSize: Size{Width: 305, Height: 86}, OnCurrentIndexChanged: func() {
+							if local != nil {
+								local.SetText("")
+							}
+						}}, listenB)),
+				Label{Text: "Порт на моём ПК можно оставить пустым. CraftLink подберёт свободный и покажет адрес сверху."}),
 			page("Сеть", title("Виртуальная сеть IPv4"), Label{AssignTo: &network}, row(adapterB, HSpacer{}),
 				Label{Text: "Экспериментальный режим для игр с прямым подключением по IP."},
 				Label{Text: "1. Оба запустите CraftLink от администратора. DLL извлечётся автоматически."},
@@ -402,6 +443,7 @@ func main() {
 		}
 	}
 	refresh()
+	showTarget()
 	check()
 	go func() {
 		for range time.Tick(5 * time.Minute) {

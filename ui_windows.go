@@ -395,6 +395,7 @@ func main() {
 	mono := Font{Family: "Consolas", PointSize: 12}
 	contacts, loadError := readBook()
 	var me, joinField *walk.LineEdit
+	var channel *walk.ComboBox
 	var directory *walk.ListBox
 	var invitation, progress *walk.Label
 	var create, enter, paste, reconnect, forget, cancelBtn, copyShort *walk.PushButton
@@ -422,6 +423,7 @@ func main() {
 			b.SetEnabled(free)
 		}
 		me.SetEnabled(free)
+		channel.SetEnabled(free)
 		joinField.SetEnabled(free)
 		reconnect.SetEnabled(free && len(contacts.Friends) > 0)
 		forget.SetEnabled(free && len(contacts.Friends) > 0)
@@ -469,7 +471,7 @@ func main() {
 		for _, b := range []*walk.PushButton{host, accept, copyBtn, reset} {
 			b.SetEnabled(false)
 		}
-		task := pairing{contact: c, Me: name, Saved: saved, Servers: servers,
+		task := pairing{Live: channel.CurrentIndex() == 0, contact: c, Me: name, Saved: saved, Servers: servers,
 			Note: func(note string) {
 				win.Synchronize(func() {
 					if ctx.Err() == nil {
@@ -532,8 +534,8 @@ func main() {
 					refresh()
 					log(e.Error())
 					var failure *relayFailure
-					if errors.As(e, &failure) {
-						if walk.MsgBox(win, "Сервис приглашений недоступен", e.Error()+"\n\nПерейти на вкладку «Вручную»? Там вы с другом сможете обменяться длинными кодами без ntfy.sh.", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) == walk.DlgCmdYes {
+					if errors.As(e, &failure) || errors.Is(e, errChannels) {
+						if walk.MsgBox(win, "Сервис приглашений недоступен", e.Error()+"\n\nПерейти на вкладку «Вручную»? Там вы с другом сможете обменяться длинными кодами без сервисов приглашений.", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) == walk.DlgCmdYes {
 							tabs.SetCurrentIndex(2)
 						}
 					} else {
@@ -614,7 +616,7 @@ func main() {
 		panel(cloud, row(accent("Мои друзья"), HSpacer{}, again, remove),
 			ListBox{AssignTo: &directory, MinSize: Size{Height: 70}, Font: Font{Family: "Segoe UI", PointSize: 11}},
 			Label{Text: "В следующий раз оба выберите друг друга и нажмите «Подключиться»."}),
-		Label{Text: "Для приглашений используется ntfy.sh. Без этого сервиса подключайтесь на вкладке «Вручную»."})
+		row(Label{Text: "Канал"}, ComboBox{AssignTo: &channel, Model: []string{"Авто · EMQX + HiveMQ", "ntfy.sh · совместимость"}, CurrentIndex: 0, MinSize: Size{Width: 225}}, Label{Text: "Выберите одинаковый режим на обоих ПК."}, HSpacer{}))
 
 	ui := MainWindow{AssignTo: &win, Title: "CraftLink   /   " + version + "", Size: Size{Width: 940, Height: 730}, MinSize: Size{Width: 810, Height: 635}, Font: Font{Family: "Segoe UI", PointSize: 10}, Layout: VBox{Margins: Margins{Left: 20, Top: 16, Right: 20, Bottom: 16}, Spacing: 12}, Children: []Widget{
 		nav,

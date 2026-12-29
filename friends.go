@@ -147,6 +147,7 @@ func (m mailbox) wait(ctx context.Context, match func(signal) bool) (signal, err
 }
 
 type pairing struct {
+	Live bool
 	contact
 	Me      string
 	Saved   bool
@@ -156,8 +157,21 @@ type pairing struct {
 }
 
 func (f pairing) connect(ctx context.Context) (result *peer, friend contact, err error) {
-	m := mail(f.Secret)
-	m.note = f.Note
+	var m signaling
+	if f.Live {
+		f.Note("Подключаемся к каналам приглашений…")
+		live, e := openRoom(ctx, f.Secret, brokers)
+		if e != nil {
+			err = e
+			return
+		}
+		defer live.cancel()
+		m = live
+	} else {
+		legacy := mail(f.Secret)
+		legacy.note = f.Note
+		m = legacy
+	}
 	room, id := token(16), token(16)
 	var incoming signal
 	if f.Host {

@@ -83,7 +83,7 @@ func (m mailbox) request(ctx context.Context, body string) ([]signal, error) {
 		out, failure = m.once(ctx, body)
 		if failure == nil {
 			if attempt > 0 && m.note != nil {
-				m.note("Связь восстановлена. Продолжаем…")
+				m.note("Сервис ответил. Ждём обмена с другом…")
 			}
 			return out, nil
 		}

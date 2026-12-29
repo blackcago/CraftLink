@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/lxn/walk"
 	. "github.com/lxn/walk/declarative"
@@ -473,6 +474,7 @@ func main() {
 				win.Synchronize(func() {
 					if ctx.Err() == nil {
 						progress.SetText(note)
+						log(note)
 					}
 				})
 			},
@@ -527,7 +529,17 @@ func main() {
 				} else if cause != nil {
 					alert("Время вышло. Создайте новый код или повторите подключение.")
 				} else if e != nil {
-					alert(e.Error())
+					refresh()
+					log(e.Error())
+					var failure *relayFailure
+					if errors.As(e, &failure) {
+						if walk.MsgBox(win, "Сервис приглашений недоступен", e.Error()+"\n\nПерейти на вкладку «Вручную»? Там вы с другом сможете обменяться длинными кодами без ntfy.sh.", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) == walk.DlgCmdYes {
+							tabs.SetCurrentIndex(2)
+						}
+					} else {
+						alert(e.Error())
+					}
+					return
 				}
 				refresh()
 			})

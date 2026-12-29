@@ -27,13 +27,13 @@ type contact struct {
 }
 type signal struct{ Kind, Room, ID, Name, SDP string }
 type mailbox struct {
+	note func(string)
 	base string
 	box  cipher.AEAD
 }
 
 var relay = "https://ntfy.sh"
 var signalClient = &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-var offline = errors.New("Не удалось связаться с ntfy.sh. Попробуйте ещё раз или откройте «Вручную».")
 var alphabet = base32.NewEncoding("ABCDEFGHJKLMNPQRSTUVWXYZ23456789").WithPadding(base32.NoPadding)
 
 func token(n int) string { b := make([]byte, n); rand.Read(b); return alphabet.EncodeToString(b) }
@@ -65,7 +65,7 @@ func mail(secret string) mailbox {
 	ch := sha256.Sum256([]byte("CraftLink/topic/" + secret))
 	block, _ := aes.NewCipher(k[:])
 	a, _ := cipher.NewGCM(block)
-	return mailbox{fmt.Sprintf("%s/cl4-%x", relay, ch[:20]), a}
+	return mailbox{base: fmt.Sprintf("%s/cl4-%x", relay, ch[:20]), box: a}
 }
 func (m mailbox) pack(s signal) string {
 	var buf bytes.Buffer
@@ -99,44 +99,25 @@ func (m mailbox) send(ctx context.Context, s signal) error {
 	if len(body) > 4096 {
 		return errors.New("Слишком много сетевых адресов. Используйте вкладку «Вручную».")
 	}
-	q, e := http.NewRequestWithContext(ctx, "POST", m.base, strings.NewReader(body))
-	if e != nil {
-		return e
-	}
-	q.Header.Set("Firebase", "no")
-	q.Header.Set("Content-Type", "text/plain")
-	r, e := signalClient.Do(q)
-	if e != nil {
-		return offline
-	}
-	defer r.Body.Close()
-	if r.StatusCode != 200 {
-		return offline
-	}
-	return nil
+	_, err := m.request(ctx, body)
+	return err
 }
-func (m mailbox) read(ctx context.Context) ([]signal, error) {
-	q, e := http.NewRequestWithContext(ctx, "GET", m.base+"/json?poll=1&since=5m&nonce="+token(8), nil)
-	if e != nil {
-		return nil, e
-	}
-	r, e := signalClient.Do(q)
-	if e != nil {
-		return nil, offline
-	}
-	defer r.Body.Close()
-	if r.StatusCode != 200 {
-		return nil, offline
-	}
+func (m mailbox) read(ctx context.Context) ([]signal, error) { return m.request(ctx, "") }
+func (m mailbox) decode(body io.Reader) ([]signal, *relayFailure) {
 	var out []signal
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	seen := map[string]bool{}
+	dec := json.NewDecoder(io.LimitReader(body, 1<<20))
 	for {
 		var v struct{ Message string }
-		if e = dec.Decode(&v); e == io.EOF {
+		if e := dec.Decode(&v); e == io.EOF {
 			break
 		} else if e != nil {
-			return nil, offline
+			return nil, &relayFailure{why: "неполный или неверный ответ"}
 		}
+		if seen[v.Message] {
+			continue
+		}
+		seen[v.Message] = true
 		if s, ok := m.unpack(v.Message); ok {
 			out = append(out, s)
 		}
@@ -144,7 +125,7 @@ func (m mailbox) read(ctx context.Context) ([]signal, error) {
 	return out, nil
 }
 func (m mailbox) wait(ctx context.Context, match func(signal) bool) (signal, error) {
-	for {
+	for poll := 0; ; poll++ {
 		events, e := m.read(ctx)
 		if e != nil {
 			return signal{}, e
@@ -160,7 +141,7 @@ func (m mailbox) wait(ctx context.Context, match func(signal) bool) (signal, err
 		select {
 		case <-ctx.Done():
 			return signal{}, ctx.Err()
-		case <-time.After(2300 * time.Millisecond):
+		case <-time.After(time.Duration(min(2+poll/5, 6)) * time.Second):
 		}
 	}
 }
@@ -176,6 +157,7 @@ type pairing struct {
 
 func (f pairing) connect(ctx context.Context) (result *peer, friend contact, err error) {
 	m := mail(f.Secret)
+	m.note = f.Note
 	room, id := token(16), token(16)
 	var incoming signal
 	if f.Host {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"github.com/lxn/walk"
 	. "github.com/lxn/walk/declarative"
@@ -91,10 +92,13 @@ func main() {
 			log("Скопировано в буфер обмена")
 		}
 	}
+	var friendControls func()
+	var partner string
 	refresh := func() {
 		if busy {
 			return
 		}
+		friendControls()
 		status := "Нет соединения"
 		ip := "Адаптер выключен"
 		online := false
@@ -203,6 +207,9 @@ func main() {
 	run := func(q request) {
 		if busy {
 			return
+		}
+		if q.Op == "reset" {
+			partner = ""
 		}
 		q.Turn = strings.TrimSpace(turn.Text())
 		q.User = user.Text()
@@ -385,20 +392,222 @@ func main() {
 	copyAddress := button("Копировать IP и порт", func() { copyText(selected()) })
 	copyAddress.AssignTo = &copyAddr
 	mono := Font{Family: "Consolas", PointSize: 12}
+	contacts, loadError := readBook()
+	var me, joinField *walk.LineEdit
+	var directory *walk.ListBox
+	var invitation, progress *walk.Label
+	var create, enter, paste, reconnect, forget, cancelBtn, copyShort *walk.PushButton
+	var cancel context.CancelFunc
+	var invite string
+	var until time.Time
+	redrawBook := func() {
+		names := []string{}
+		for _, c := range contacts.Friends {
+			names = append(names, "  "+c.Name+"      ·      "+contactID(c.Secret))
+		}
+		if len(names) == 0 {
+			names = append(names, "  Здесь появится друг после первого подключения")
+		}
+		directory.SetModel(names)
+		if len(contacts.Friends) > 0 {
+			directory.SetCurrentIndex(0)
+		} else {
+			directory.SetCurrentIndex(-1)
+		}
+	}
+	friendControls = func() {
+		free := !busy && s == nil
+		for _, b := range []*walk.PushButton{create, enter, paste} {
+			b.SetEnabled(free)
+		}
+		me.SetEnabled(free)
+		joinField.SetEnabled(free)
+		reconnect.SetEnabled(free && len(contacts.Friends) > 0)
+		forget.SetEnabled(free && len(contacts.Friends) > 0)
+		copyShort.SetEnabled(cancel != nil && invite != "")
+		cancelBtn.SetEnabled(cancel != nil)
+		if cancel == nil {
+			invitation.SetText("Код на 5 минут")
+			if s != nil && partner != "" {
+				progress.SetText("В сети с вами   •   " + partner)
+			} else {
+				progress.SetText("Отправьте код лично. Запрос нужно подтвердить.")
+			}
+		} else if invite != "" {
+			invitation.SetText(prettyCode(invite))
+		}
+	}
+	begin := func(c contact, saved bool) {
+		if busy || s != nil {
+			return
+		}
+		servers, e := iceConfig(request{Turn: strings.TrimSpace(turn.Text()), User: user.Text(), Pass: pass.Text(), Lan: lan.Checked()})
+		if e != nil {
+			alert(e.Error())
+			return
+		}
+		name := nickname(me.Text())
+		me.SetText(name)
+		if loadError != nil {
+			alert("Список друзей не читается. Продолжим без сохранения.")
+		}
+		busy = true
+		until = time.Now().Add(5 * time.Minute)
+		ctx, stop := context.WithDeadline(context.Background(), until)
+		cancel = stop
+		if c.Host && !saved {
+			invite = c.Secret
+			copyText(prettyCode(invite))
+		}
+		friendControls()
+		state.SetText("Ожидание")
+		progress.SetText("Готовим соединение…")
+		if invite != "" {
+			progress.SetText("Код готов. Скопируйте его и отправьте другу.")
+		}
+		for _, b := range []*walk.PushButton{host, accept, copyBtn, reset} {
+			b.SetEnabled(false)
+		}
+		task := pairing{contact: c, Me: name, Saved: saved, Servers: servers,
+			Note: func(note string) {
+				win.Synchronize(func() {
+					if ctx.Err() == nil {
+						progress.SetText(note)
+					}
+				})
+			},
+			Confirm: func(n string) bool {
+				ch := make(chan bool, 1)
+				win.Synchronize(func() {
+					if ctx.Err() != nil {
+						return
+					}
+					prompt := n + " хочет подключиться. Разрешить?\n\nПодтверждайте только ожидаемый запрос. Имя задаёт сам пользователь."
+					if saved {
+						prompt = "Сохранённый друг " + c.Name + " хочет подключиться. Разрешить?"
+					}
+					ch <- walk.MsgBox(win, "Запрос дружбы", prompt, walk.MsgBoxYesNo|walk.MsgBoxIconQuestion|walk.MsgBoxDefButton2) == walk.DlgCmdYes
+				})
+				select {
+				case <-ctx.Done():
+					return false
+				case ok := <-ch:
+					return ok
+				}
+			}}
+		go func() {
+			p, friend, e := task.connect(ctx)
+			win.Synchronize(func() {
+				cause := ctx.Err()
+				stop()
+				busy = false
+				cancel = nil
+				invite = ""
+				joinField.SetText("")
+				if cause != nil && p != nil {
+					p.stop()
+					p = nil
+				}
+				if p != nil {
+					s = p
+					role = "friends"
+					partner = friend.Name
+					if loadError == nil {
+						contacts.Me = name
+						if !saved {
+							contacts.Friends = append([]contact{friend}, contacts.Friends...)
+						}
+						if err := contacts.save(); err != nil {
+							alert("Связь установлена, но Windows не сохранила контакт.")
+						}
+						redrawBook()
+					}
+				} else if cause == context.Canceled {
+					log("Поиск отменён")
+				} else if cause != nil {
+					alert("Время вышло. Создайте новый код или повторите подключение.")
+				} else if e != nil {
+					alert(e.Error())
+				}
+				refresh()
+			})
+		}()
+	}
+	add := button("Пригласить друга", func() { begin(contact{Secret: token(10), Host: true}, false) })
+	add.AssignTo = &create
+	cp := button("Копировать", func() {
+		if invite != "" {
+			copyText(prettyCode(invite))
+		}
+	})
+	cp.AssignTo = &copyShort
+	join := func() {
+		v, e := shortCode(joinField.Text())
+		if e != nil {
+			alert(e.Error())
+			return
+		}
+		begin(contact{Secret: v}, false)
+	}
+	submit := button("Войти", join)
+	submit.AssignTo = &enter
+	clip := button("Вставить и войти", func() {
+		v, e := walk.Clipboard().Text()
+		if e != nil {
+			alert("Не удалось прочитать буфер обмена")
+			return
+		}
+		joinField.SetText(v)
+		join()
+	})
+	clip.AssignTo = &paste
+	again := button("Подключиться", func() {
+		i := directory.CurrentIndex()
+		if i >= 0 && i < len(contacts.Friends) {
+			begin(contacts.Friends[i], true)
+		}
+	})
+	again.AssignTo = &reconnect
+	remove := button("Удалить", func() {
+		i := directory.CurrentIndex()
+		if i < 0 || i >= len(contacts.Friends) {
+			return
+		}
+		if walk.MsgBox(win, "Удалить друга", "Удалить "+contacts.Friends[i].Name+" из списка на этом ПК?", walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != walk.DlgCmdYes {
+			return
+		}
+		contacts.Friends = append(contacts.Friends[:i], contacts.Friends[i+1:]...)
+		if err := contacts.save(); err != nil {
+			alert(err.Error())
+		}
+		redrawBook()
+		friendControls()
+	})
+	remove.AssignTo = &forget
+	abort := button("Отменить", func() {
+		if cancel != nil {
+			cancel()
+			cancelBtn.SetEnabled(false)
+			progress.SetText("Завершаем…")
+		}
+	})
+	abort.AssignTo = &cancelBtn
+	friendsPage := page("Друзья",
+		panel(mint, row(title("Играть вместе"), HSpacer{}, Label{Text: "Моё имя"}, LineEdit{AssignTo: &me, Text: contacts.Me, CueBanner: "Игрок", MaxLength: 22, MinSize: Size{Width: 190}, MaxSize: Size{Width: 200}}),
+			row(Label{AssignTo: &progress}, HSpacer{}, abort)),
+		row(panel(cloud, accent("Пригласить друга"),
+			Label{AssignTo: &invitation, Font: Font{Family: "Consolas", PointSize: 17, Bold: true}, TextColor: walk.RGB(19, 63, 93), MinSize: Size{Width: 315, Height: 36}},
+			row(add, cp)),
+			panel(cloud, accent("Есть приглашение?"), LineEdit{AssignTo: &joinField, Font: mono, CueBanner: "XXXX-XXXX-XXXX-XXXX", MaxLength: 64, MinSize: Size{Width: 315, Height: 36}}, row(clip, submit))),
+		panel(cloud, row(accent("Мои друзья"), HSpacer{}, again, remove),
+			ListBox{AssignTo: &directory, MinSize: Size{Height: 70}, Font: Font{Family: "Segoe UI", PointSize: 11}},
+			Label{Text: "В следующий раз оба выберите друг друга и нажмите «Подключиться»."}),
+		Label{Text: "Для приглашений используется ntfy.sh. Без этого сервиса подключайтесь на вкладке «Вручную»."})
+
 	ui := MainWindow{AssignTo: &win, Title: "CraftLink   /   " + version + "", Size: Size{Width: 940, Height: 730}, MinSize: Size{Width: 810, Height: 635}, Font: Font{Family: "Segoe UI", PointSize: 10}, Layout: VBox{Margins: Margins{Left: 20, Top: 16, Right: 20, Bottom: 16}, Spacing: 12}, Children: []Widget{
 		nav,
 		TabWidget{AssignTo: &tabs, Pages: []TabPage{
-			page("Подключение", panel(mint, row(title("Играйте и работайте вместе"), HSpacer{}), Label{AssignTo: &step}), panel(cloud, accent("01    /    Приглашение или ответ друга"),
-				row(hostB, HSpacer{}, button("Вставить код", func() {
-					if input.Enabled() {
-						if t, e := walk.Clipboard().Text(); e == nil {
-							input.SetText(t)
-						}
-					}
-				}), acceptB),
-				TextEdit{AssignTo: &input, MinSize: Size{Height: 65}, VScroll: true}), panel(cloud,
-				row(accent("02    /    Мой код для отправки"), HSpacer{}, copyB), TextEdit{AssignTo: &output, ReadOnly: true, VScroll: true, MinSize: Size{Height: 65}}),
-				Label{Text: "Коды содержат сетевые адреса. Передавайте их только другу в личной переписке."}),
+			friendsPage,
 			page("Порты",
 				panel(mint, accent("Адрес для игры или браузера на этом ПК"),
 					row(Label{AssignTo: &target, Font: Font{Family: "Consolas", PointSize: 19, Bold: true}, TextColor: walk.RGB(17, 45, 75)}, HSpacer{}, copyAddress),
@@ -414,6 +623,17 @@ func main() {
 							}
 						}}, listenB)),
 				Label{Text: "Порт на моём ПК можно оставить пустым. CraftLink подберёт свободный и покажет адрес сверху."}),
+			page("Вручную", panel(mint, row(title("Ручной обмен кодами"), HSpacer{}), Label{AssignTo: &step}), panel(cloud, accent("01    /    Приглашение или ответ друга"),
+				row(hostB, HSpacer{}, button("Вставить код", func() {
+					if input.Enabled() {
+						if t, e := walk.Clipboard().Text(); e == nil {
+							input.SetText(t)
+						}
+					}
+				}), acceptB),
+				TextEdit{AssignTo: &input, MinSize: Size{Height: 65}, VScroll: true}), panel(cloud,
+				row(accent("02    /    Мой код для отправки"), HSpacer{}, copyB), TextEdit{AssignTo: &output, ReadOnly: true, VScroll: true, MinSize: Size{Height: 65}}),
+				Label{Text: "Коды содержат сетевые адреса. Передавайте их только другу в личной переписке."}),
 			page("Сеть", title("Виртуальная сеть IPv4"), Label{AssignTo: &network}, row(adapterB, HSpacer{}),
 				Label{Text: "Экспериментальный режим для игр с прямым подключением по IP."},
 				Label{Text: "1. Оба запустите CraftLink от администратора. DLL извлечётся автоматически."},
@@ -442,6 +662,7 @@ func main() {
 			break
 		}
 	}
+	redrawBook()
 	refresh()
 	showTarget()
 	check()
@@ -452,7 +673,16 @@ func main() {
 	}()
 	go func() {
 		for range time.Tick(time.Second) {
-			win.Synchronize(refresh)
+			win.Synchronize(func() {
+				if cancel != nil {
+					left := int(time.Until(until).Seconds())
+					if left < 0 {
+						left = 0
+					}
+					state.SetText(fmt.Sprintf("Ожидание   %02d:%02d", left/60, left%60))
+				}
+				refresh()
+			})
 		}
 	}()
 	win.Run()

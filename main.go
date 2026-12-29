@@ -39,15 +39,9 @@ func action(q request) error {
 		if s != nil {
 			return fmt.Errorf("Завершите текущий сеанс")
 		}
-		servers := []webrtc.ICEServer{}
-		if !q.Lan {
-			servers = append(servers, webrtc.ICEServer{URLs: []string{"stun:stun.l.google.com:19302"}})
-		}
-		if q.Turn != "" {
-			if !strings.HasPrefix(q.Turn, "turn:") && !strings.HasPrefix(q.Turn, "turns:") {
-				return fmt.Errorf("Укажите URL TURN")
-			}
-			servers = append(servers, webrtc.ICEServer{URLs: []string{q.Turn}, Username: q.User, Credential: q.Pass})
+		servers, e := iceConfig(q)
+		if e != nil {
+			return e
 		}
 		if q.Op == "host" {
 			q.Code = ""
@@ -157,4 +151,18 @@ func parsePorts(raw string) ([]int, error) {
 		return nil, fmt.Errorf("Введите от 1 до 16 портов за раз")
 	}
 	return ports, nil
+}
+
+func iceConfig(q request) ([]webrtc.ICEServer, error) {
+	servers := []webrtc.ICEServer{}
+	if !q.Lan {
+		servers = append(servers, webrtc.ICEServer{URLs: []string{"stun:stun.l.google.com:19302"}})
+	}
+	if q.Turn != "" {
+		if !strings.HasPrefix(q.Turn, "turn:") && !strings.HasPrefix(q.Turn, "turns:") {
+			return nil, fmt.Errorf("Укажите URL TURN")
+		}
+		servers = append(servers, webrtc.ICEServer{URLs: []string{q.Turn}, Username: q.User, Credential: q.Pass})
+	}
+	return servers, nil
 }

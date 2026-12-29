@@ -19,6 +19,7 @@ type packet struct {
 	Data  []byte
 }
 type peer struct {
+	friendKey chan string
 	sync.Mutex
 	pc        *w.PeerConnection
 	dc        *w.DataChannel
@@ -119,6 +120,15 @@ func (s *peer) receive(m packet) {
 	}
 	c := s.streams[id]
 	switch m.Op {
+	case "contact":
+		if len(m.Data) == 32 {
+			select {
+			case s.friendKey <- string(m.Data):
+			default:
+			}
+		}
+		s.Unlock()
+		return
 	case "ip":
 		if s.inject != nil {
 			s.inject(m.Data)
@@ -298,7 +308,7 @@ func start(offer bool, servers []w.ICEServer) (*peer, error) {
 		pc.Close()
 		return nil, e
 	}
-	s := &peer{owners: map[uint32]string{}, links: map[string]string{}, pc: pc, dc: dc, allowed: map[string]bool{}, remote: map[string]bool{}, streams: map[uint32]net.Conn{}, listeners: map[string]net.Listener{}, sockets: map[string]*net.UDPConn{}, routes: map[string]uint32{}, last: map[uint32]time.Time{}}
+	s := &peer{friendKey: make(chan string, 1), owners: map[uint32]string{}, links: map[string]string{}, pc: pc, dc: dc, allowed: map[string]bool{}, remote: map[string]bool{}, streams: map[uint32]net.Conn{}, listeners: map[string]net.Listener{}, sockets: map[string]*net.UDPConn{}, routes: map[string]uint32{}, last: map[uint32]time.Time{}}
 	if offer {
 		s.next = 1
 	}
